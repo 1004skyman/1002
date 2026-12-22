@@ -164,6 +164,8 @@ button, input{ font:inherit; color:inherit; }
 .stamp-btn.ready{ background:var(--yellow); }
 @keyframes shakeX{ 0%,100%{ transform:translateX(0); } 20%{ transform:translateX(-7px); } 40%{ transform:translateX(7px); } 60%{ transform:translateX(-5px); } 80%{ transform:translateX(4px); } }
 .stamp-btn.shake{ animation:shakeX .4s ease; }
+@keyframes demoFlash{ 0%,100%{ transform:scale(1); box-shadow:var(--shadow-sm); } 50%{ transform:scale(1.08); box-shadow:0 0 0 6px rgba(245,158,11,.6); } }
+.btn.flash{ animation:demoFlash .55s ease 3; }
 .btn-grid{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:8px; }
 @media (min-width:1040px){ .action-col .btn-grid{ grid-template-columns:1fr 1fr; } }
 
@@ -502,7 +504,7 @@ function playSfx(name, vol){
 }
 
 /* 낱말 소리: 4개 파일(words1~4.mp3)에 3낱말씩 묶어 두고 시간 구간만 잘라 재생 */
-const WORD_CLIP = {"w_ai": {"f": "words1", "s": 0.0, "e": 1.01}, "w_oi": {"f": "words1", "s": 1.46, "e": 2.17}, "w_uyu": {"f": "words1", "s": 2.62, "e": 3.44}, "w_agi": {"f": "words2", "s": 0.0, "e": 0.42}, "w_yeou": {"f": "words2", "s": 0.87, "e": 1.44}, "w_gawi": {"f": "words2", "s": 1.89, "e": 2.55}, "w_truck": {"f": "words3", "s": 0.0, "e": 0.26}, "w_bus": {"f": "words3", "s": 0.71, "e": 1.18}, "w_policecar": {"f": "words3", "s": 1.63, "e": 2.31}, "w_firetruck": {"f": "words4", "s": 0.0, "e": 0.71}, "w_excavator": {"f": "words4", "s": 1.16, "e": 1.84}, "w_train": {"f": "words4", "s": 2.29, "e": 2.95}};
+const WORD_CLIP = {"w_ai": {"f": "words1", "s": 0.04, "e": 0.57}, "w_oi": {"f": "words1", "s": 0.99, "e": 1.52}, "w_uyu": {"f": "words1", "s": 1.92, "e": 2.47}, "w_agi": {"f": "words2", "s": 0.09, "e": 0.57}, "w_yeou": {"f": "words2", "s": 0.99, "e": 1.52}, "w_gawi": {"f": "words2", "s": 1.89, "e": 2.52}, "w_truck": {"f": "words3", "s": 0.04, "e": 0.65}, "w_bus": {"f": "words3", "s": 1.01, "e": 1.7}, "w_policecar": {"f": "words3", "s": 2.04, "e": 2.9}, "w_firetruck": {"f": "words4", "s": 0.04, "e": 0.8}, "w_excavator": {"f": "words4", "s": 1.19, "e": 2.04}, "w_train": {"f": "words4", "s": 2.39, "e": 3.1}};
 const clipEls = Object.create(null);
 let clipTimer = 0;
 let clipCur = null;
@@ -1286,7 +1288,9 @@ function cancelLater(){ pendingTimers.forEach(clearTimeout); pendingTimers = [];
 
 function updateStampBtn(){
   const ink = strokes.reduce(function(a, s){ return a + s.pts.length; }, 0);
-  $('stampBtn').classList.toggle('ready', ink >= 4);
+  const t = CT.target;
+  const guided = !!(t && t.mode === 'glyph' && t.glyph);
+  $('stampBtn').classList.toggle('ready', guided ? ink >= 4 : ink >= 12);
 }
 
 function loadTarget(opts){
@@ -1649,6 +1653,93 @@ function showRewardModal(ev){
   openModal('<h2>미션 클리어! 🎉</h2><p>정말 대단해요! 계속 써 볼까요?</p>', [{ label:'좋아!', primary:true, onClick: function(){ advanceAfterStamp(); } }]);
 }
 
+/* ============================================================
+   따라쓰기 판정 — 글자 선(0..100 좌표)과 아이가 쓴 선을 비교
+   아이가 쓴 점(evPoint)도 캔버스와 같은 0..100 좌표계 그대로다.
+   ============================================================ */
+const TRACE_TOL = 10;          // 0..100 좌표에서 허용 거리 (손가락으로 따라 쓰기 넉넉하게)
+const TRACE_MIN_COV = 0.70;    // 글자 선을 따라간 비율 (70% 이상)
+const TRACE_MIN_ON = 0.65;     // 쓴 선이 글자 위에 있는 비율 (삐져나옴 35% 이하)
+const TRACE_MIN_LEN = 0.55;    // 점찍기만으로 통과하지 못하도록 최소 길이
+function traceGlyphRefs(glyph){
+  const out = [];
+  for (const s of (glyph || [])){
+    if (!s || !s.length) continue;
+    for (let i = 1; i < s.length; i++){
+      const a = s[i-1], b = s[i];
+      const d = Math.hypot(b[0]-a[0], b[1]-a[1]);
+      const n = Math.max(1, Math.ceil(d / 2));
+      for (let j = 0; j < n; j++) out.push([ a[0] + (b[0]-a[0]) * j / n, a[1] + (b[1]-a[1]) * j / n ]);
+    }
+    const z = s[s.length - 1];
+    out.push([ z[0], z[1] ]);
+  }
+  return out;
+}
+function traceUserPts(strokes){
+  const out = []; let len = 0;
+  for (const st of (strokes || [])){
+    const p = (st && st.pts) ? st.pts : st;
+    if (!p || !p.length) continue;
+    out.push([ p[0][0], p[0][1] ]);
+    for (let i = 1; i < p.length; i++){
+      const a = p[i-1], b = p[i];
+      const d = Math.hypot(b[0]-a[0], b[1]-a[1]);
+      len += d;
+      const n = Math.max(1, Math.ceil(d / 2));
+      for (let j = 1; j <= n; j++) out.push([ a[0] + (b[0]-a[0]) * j / n, a[1] + (b[1]-a[1]) * j / n ]);
+    }
+  }
+  return { pts: out, len: len };
+}
+function traceGlyphLen(glyph){
+  let len = 0;
+  for (const s of (glyph || [])) for (let i = 1; i < s.length; i++) len += Math.hypot(s[i][0]-s[i-1][0], s[i][1]-s[i-1][1]);
+  return len;
+}
+function checkTrace(glyph, strokes, tol){
+  const T = tol || TRACE_TOL, T2 = T * T;
+  const refs = traceGlyphRefs(glyph);
+  const us = traceUserPts(strokes);
+  const refLen = traceGlyphLen(glyph);
+  if (!refs.length || !us.pts.length){
+    return { cov:0, onPath:0, pct:0, len:us.len, refLen:refLen, lenOk:false, pass:false, covOk:false, onOk:false };
+  }
+  let covered = 0;
+  for (let i = 0; i < refs.length; i++){
+    const rx = refs[i][0], ry = refs[i][1];
+    for (let j = 0; j < us.pts.length; j++){
+      const dx = us.pts[j][0] - rx, dy = us.pts[j][1] - ry;
+      if (dx*dx + dy*dy <= T2){ covered++; break; }
+    }
+  }
+  let on = 0;
+  for (let j = 0; j < us.pts.length; j++){
+    const ux = us.pts[j][0], uy = us.pts[j][1];
+    for (let i = 0; i < refs.length; i++){
+      const dx = ux - refs[i][0], dy = uy - refs[i][1];
+      if (dx*dx + dy*dy <= T2){ on++; break; }
+    }
+  }
+  const cov = covered / refs.length;
+  const onPath = on / us.pts.length;
+  const lenOk = us.len >= refLen * TRACE_MIN_LEN;
+  const covOk = (cov >= TRACE_MIN_COV) && lenOk;
+  const onOk = onPath >= TRACE_MIN_ON;
+  return { cov:cov, onPath:onPath, pct:Math.round(cov * 100), len:us.len, refLen:refLen,
+           lenOk:lenOk, pass:covOk && onOk, covOk:covOk, onOk:onOk };
+}
+function shakeStampBtn(){
+  const btn = $('stampBtn');
+  btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake');
+}
+function flashDemoBtn(){
+  const btn = $('demoBtn'); if (!btn) return;
+  btn.classList.remove('flash'); void btn.offsetWidth; btn.classList.add('flash');
+  clearTimeout(flashDemoBtn._t);
+  flashDemoBtn._t = setTimeout(function(){ btn.classList.remove('flash'); }, 1900);
+}
+
 function onStamp(){
   if (!modal.hidden) return;
   const t = CT.target;
@@ -1657,11 +1748,28 @@ function onStamp(){
   if (ink < 4){
     showToast('먼저 글씨를 써 볼까요?');
     playVoice('draw_first');
-    const btn = $('stampBtn');
-    btn.classList.remove('shake'); void btn.offsetWidth; btn.classList.add('shake');
+    shakeStampBtn();
     return;
   }
   if (S.stamped) return;
+  const guided = !!(t.mode === 'glyph' && t.glyph);
+  if (guided){
+    const sc = checkTrace(t.glyph, strokes);
+    if (!sc.pass){
+      shakeStampBtn();
+      if (sc.cov < TRACE_MIN_COV) showToast('조금만 더 선을 따라 써 볼까요? (지금 ' + sc.pct + '%) 👀', 2800);
+      else if (!sc.lenOk) showToast('손가락으로 선을 따라 쭉 이어서 써 볼까요? ✏️', 2800);
+      else showToast('선 바깥으로 많이 나갔어요! 지우고 다시 써 볼까요? ✏️', 2800);
+      playVoice('hint');
+      flashDemoBtn();
+      return;
+    }
+  } else if (ink < 12){
+    showToast('조금 더 길게 써 볼까요? ✏️', 2400);
+    playVoice('draw_first');
+    shakeStampBtn();
+    return;
+  }
   S.stamped = true;
   stopVoice();
   playSfx('sfx_stamp');
